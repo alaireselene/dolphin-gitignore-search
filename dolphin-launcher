@@ -1,0 +1,5 @@
+#!/bin/sh
+# dolphin-gitignore-search
+data_dir=${XDG_DATA_HOME:-$HOME/.local/share}
+export QT_PLUGIN_PATH="$data_dir/dolphin-gitignore/plugin${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+exec /usr/bin/dolphin "$@"

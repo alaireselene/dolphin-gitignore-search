@@ -1,0 +1,128 @@
+--- a/kio_filenamesearch.h
++++ b/kio_filenamesearch.h
+@@ -116,6 +116,7 @@
+     };
+ 
+     void listRootEntry();
++    KIO::WorkerResult searchProject(const QUrl &dirUrl, const QStringList &terms, SearchOptions options);
+     void searchDir(const QUrl &dirUrl,
+                    const QHash<QRegularExpression, int> &regexHash,
+                    const SearchOptions options,
+--- a/kio_filenamesearch.cpp
++++ b/kio_filenamesearch.cpp
+@@ -17,8 +17,10 @@
+ #include <KLocalizedString>
+ 
+ #include <QCoreApplication>
++#include <QDateTime>
+ #include <QDBusInterface>
+ #include <QDir>
++#include <QElapsedTimer>
+ #include <QMimeDatabase>
+ #include <QProcess>
+ #include <QRegularExpression>
+@@ -27,6 +29,8 @@
+ #include <QUrl>
+ #include <QUrlQuery>
+ 
++Q_LOGGING_CATEGORY(KIO_FILENAMESEARCH, "kf.kio.workers.filenamesearch", QtWarningMsg)
++
+ namespace
+ {
+ 
+@@ -551,6 +555,12 @@
+     }
+ 
+ #if !defined(Q_OS_WIN32)
++    const QString projects = QFileInfo(QDir::home().filePath(QStringLiteral("Projects"))).canonicalFilePath();
++    const QString localPath = dirUrl.toLocalFile();
++    if (!projects.isEmpty() && (localPath == projects || localPath.startsWith(projects + QLatin1Char('/')))) {
++        return searchProject(dirUrl, termList, options);
++    }
++
+     // Prefer using external tools if available
+     if (srcs.testFlag(SearchSrc::External) && options.testFlag(SearchOption::SearchContent) && (syntax == SearchSyntax::Phrase || syntax == SearchSyntax::Regex)
+         && dirUrl.isLocalFile()) {
+@@ -595,6 +605,82 @@
+     return KIO::WorkerResult::pass();
+ }
+ 
++KIO::WorkerResult FileNameSearchProtocol::searchProject(const QUrl &dirUrl, const QStringList &terms, SearchOptions options)
++{
++    QHash<QRegularExpression, int> expressions;
++    for (const auto &term : terms) {
++        expressions[QRegularExpression(term, QRegularExpression::CaseInsensitiveOption)] = 0;
++    }
++
++    QStringList arguments{QStringLiteral("--print0"), QStringLiteral("--absolute-path"), QStringLiteral("--color=never"),
++                          QStringLiteral("--no-require-git"), QStringLiteral("--exclude=.git"),
++                          QStringLiteral("--exclude=node_modules"), QStringLiteral("--exclude=.venv"), QStringLiteral("--exclude=uv-cache")};
++    if (options.testAnyFlags(SearchOption::IncludeHidden)) {
++        arguments << QStringLiteral("--hidden");
++    }
++    arguments << QStringLiteral(".") << dirUrl.toLocalFile();
++
++    QProcess process;
++    process.start(QStringLiteral("/usr/bin/fd"), arguments, QIODevice::ReadOnly);
++    if (!process.waitForStarted(1500)) {
++        return KIO::WorkerResult::fail(KIO::ERR_CANNOT_LAUNCH_PROCESS, process.errorString());
++    }
++
++    // fd handles repository nesting and ignore-rule precedence before Dolphin reads any file content.
++    const QDir directory(dirUrl.toLocalFile());
++    QByteArray pending;
++    QElapsedTimer timer;
++    timer.start();
++    do {
++        process.waitForReadyRead(100);
++        pending += process.readAllStandardOutput();
++        qsizetype start = 0;
++        for (qsizetype end; (end = pending.indexOf('\0', start)) >= 0; start = end + 1) {
++            if (wasKilled()) {
++                process.kill();
++                process.waitForFinished();
++                return KIO::WorkerResult::pass();
++            }
++            const QString path = QFile::decodeName(pending.mid(start, end - start));
++            const auto components = directory.relativeFilePath(path).split(QLatin1Char('/'));
++            const QString name = components.constLast();
++            if ((!options.testFlag(SearchOption::IncludeHiddenFiles) && name.startsWith(QLatin1Char('.')))
++                || (!options.testFlag(SearchOption::IncludeHiddenFolders)
++                    && std::any_of(components.cbegin(), components.cend() - 1, [](const QString &part) { return part.startsWith(QLatin1Char('.')); }))) {
++                continue;
++            }
++
++            const QFileInfo file(path);
++            SearchOptions entryOptions = options;
++            if (file.isDir() || file.isSymLink()) {
++                entryOptions.setFlag(SearchOption::SearchContent, false);
++            }
++            KIO::UDSEntry entry;
++            KIOExtras::insertStrings(entry, {{KIO::UDSEntry::UDS_NAME, name},
++                                             {KIO::UDSEntry::UDS_DISPLAY_NAME, name},
++                                             {KIO::UDSEntry::UDS_URL, QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded)},
++                                             {KIO::UDSEntry::UDS_LOCAL_PATH, path}});
++            if (match(entry, expressions, entryOptions)) {
++                entry.fastInsert(KIO::UDSEntry::UDS_FILE_TYPE, file.isDir() ? S_IFDIR : S_IFREG);
++                entry.fastInsert(KIO::UDSEntry::UDS_SIZE, file.size());
++                entry.fastInsert(KIO::UDSEntry::UDS_MODIFICATION_TIME, file.lastModified().toSecsSinceEpoch());
++                listEntry(entry);
++            }
++        }
++        pending.remove(0, start);
++        if (timer.elapsed() > 15000 || wasKilled()) {
++            process.kill();
++            process.waitForFinished();
++            return wasKilled() ? KIO::WorkerResult::pass() : KIO::WorkerResult::fail(KIO::ERR_SERVER_TIMEOUT, dirUrl.toDisplayString());
++        }
++    } while (process.state() == QProcess::Running);
++
++    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
++        return KIO::WorkerResult::fail(KIO::ERR_WORKER_DEFINED, QString::fromLocal8Bit(process.readAllStandardError()));
++    }
++    return KIO::WorkerResult::pass();
++}
++
+ void FileNameSearchProtocol::searchDir(const QUrl &dirUrl,
+                                        const QHash<QRegularExpression, int> &regexHash,
+                                        const SearchOptions options,
