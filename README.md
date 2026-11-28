@@ -1,6 +1,8 @@
 # Dolphin Gitignore Project Search
 
-[Xem video demo](demo.mp4) · Tìm theo tên và nội dung trong project, kể cả ngoại lệ `!keep.tmp`.
+Tìm theo tên và nội dung trong project, kể cả ngoại lệ `!keep.tmp`.
+
+https://github.com/user-attachments/assets/0f51db8b-b034-44de-96cc-00ba1fa4e247
 
 Override này làm cho tìm kiếm From Here native của Dolphin trong `~/Projects` dùng worker dựa trên fd, nhờ đó tôn trọng `.gitignore` lồng nhau và các ngoại lệ, đồng thời tìm được cả tên lẫn nội dung file. Tìm Everywhere vẫn dùng Baloo. Ba đường khởi chạy shell, desktop launcher và File Manager D-Bus được override để cùng dùng worker này. [Patch worker](project-search.patch)
 
